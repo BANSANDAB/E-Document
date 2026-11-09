@@ -15,7 +15,22 @@ const AppState = {
     : DEFAULT_GAS_URL,
 
   records: [],
-  teachers: [],
+  teachers: [
+    'นายสุโลธร ธนาวิชิตฤกษ์',
+    'นายณัฏฐ์  ไตรพุทธมาศ',
+    'สุจิตตรา  ปางสุข',
+    'นางสาวทิพย์สุคนธ์ อ่องเมือง',
+    'นางสาวธารณี สินศุข',
+    'นายธนโชค ขุนพิลึก',
+    'นางสาวสุวรรณี นิลประดับ',
+    'นางสาววรัญญา พิศแสนสุวรรณ',
+    'นายกฤษฎา  ผลพล',
+    'นางสาวนิศารัตน์  ฉิมขันธ์',
+    'นางสาวชลลดา ซ่อนกลิ่น',
+    'นายพิศณุ เพียสีนุ้ย',
+    'นายคเณศ ชุนสิทธิ์',
+    'นางสาวสุวนันท์ ศรสิทธิ์'
+  ],
   selectedFile: null, // { name, type, dataUrl, bytes }
   selectedFiles: [], // [ { name, type, size, dataUrl, bytes }, ... ]
   currentDocId: null, // Active document being stamped
@@ -248,18 +263,19 @@ function initSidebarState() {
 async function loadTeachersFromSheet() {
   const fallbackTeachers = [
     'นายสุโลธร ธนาวิชิตฤกษ์',
-    'นายณัฏฐ์ ไตรพุทธมาศ',
-    'สุจิตตรา ปางสุข',
+    'นายณัฏฐ์  ไตรพุทธมาศ',
+    'สุจิตตรา  ปางสุข',
     'นางสาวทิพย์สุคนธ์ อ่องเมือง',
     'นางสาวธารณี สินศุข',
     'นายธนโชค ขุนพิลึก',
     'นางสาวสุวรรณี นิลประดับ',
     'นางสาววรัญญา พิศแสนสุวรรณ',
-    'นายกฤษฎา ผลพล',
-    'นางสาวนิศารัตน์ ฉิมขันธ์',
+    'นายกฤษฎา  ผลพล',
+    'นางสาวนิศารัตน์  ฉิมขันธ์',
     'นางสาวชลลดา ซ่อนกลิ่น',
     'นายพิศณุ เพียสีนุ้ย',
-    'นายคเณศ ชุนสิทธิ์'
+    'นายคเณศ ชุนสิทธิ์',
+    'นางสาวสุวนันท์ ศรสิทธิ์'
   ];
 
   try {
@@ -272,45 +288,48 @@ async function loadTeachersFromSheet() {
         if (json && json.status === 'success' && Array.isArray(json.data) && json.data.length > 0) {
           AppState.teachers = json.data;
           console.log('Teachers loaded successfully from GAS backend:', json.data.length);
-          return;
         }
       } catch (errGas) {
         console.warn('Could not fetch teachers from GAS backend, falling back to GViz:', errGas);
       }
     }
 
-    // 2. Fallback to direct Google Visualization query
-    const url = `https://docs.google.com/spreadsheets/d/${AppState.sheetTeachersId}/gviz/tq?tqx=out:json&sheet=Teachers`;
-    const response = await fetch(url);
-    const text = await response.text();
-    // Parse Google visualization JSON
-    const jsonStr = text.replace(/^[/*\s]*google\.visualization\.Query\.setResponse\(/, '').replace(/\);?$/, '');
-    const data = JSON.parse(jsonStr);
+    if (!AppState.teachers || AppState.teachers.length === 0) {
+      // 2. Fallback to direct Google Visualization query
+      const url = `https://docs.google.com/spreadsheets/d/${AppState.sheetTeachersId}/gviz/tq?tqx=out:json&sheet=Teachers`;
+      const response = await fetch(url);
+      const text = await response.text();
+      const jsonStr = text.replace(/^[/*\s]*google\.visualization\.Query\.setResponse\(/, '').replace(/\);?$/, '');
+      const data = JSON.parse(jsonStr);
 
-    const rows = data.table.rows;
-    const teacherList = [];
+      const rows = data.table.rows;
+      const teacherList = [];
 
-    rows.forEach(r => {
-      if (r && r.c && r.c[1] && r.c[1].v) {
-        const name = String(r.c[1].v).trim();
-        if (name && name !== 'ชื่อ-นามสกุล') {
-          teacherList.push(name);
+      rows.forEach(r => {
+        if (r && r.c && r.c[1] && r.c[1].v) {
+          const name = String(r.c[1].v).trim();
+          if (name && name !== 'ชื่อ-นามสกุล') {
+            teacherList.push(name);
+          }
         }
-      }
-    });
+      });
 
-    if (teacherList.length > 0) {
-      AppState.teachers = teacherList;
-      console.log('Teachers loaded successfully from Google Sheet:', teacherList.length);
-    } else {
-      AppState.teachers = fallbackTeachers;
+      if (teacherList.length > 0) {
+        AppState.teachers = teacherList;
+        console.log('Teachers loaded successfully from Google Sheet:', teacherList.length);
+      } else {
+        AppState.teachers = fallbackTeachers;
+      }
     }
   } catch (err) {
     console.warn('Could not fetch teachers directly (CORS/Offline), using verified teachers sheet cache:', err);
-    AppState.teachers = fallbackTeachers;
+    if (!AppState.teachers || AppState.teachers.length === 0) {
+      AppState.teachers = fallbackTeachers;
+    }
   }
 
   populateTeacherDropdowns();
+  renderTeacherPills();
 }
 
 let currentDirectorAssignees = [];
@@ -319,7 +338,7 @@ function populateTeacherDropdowns() {
   const dropdown = document.getElementById('directorAssigneeSelect') || document.getElementById('directorAssignee');
   if (!dropdown) return;
 
-  dropdown.innerHTML = '<option value="">-- ➕ คลิกเพื่อเลือกเพิ่มผู้รับผิดชอบ (เลือกได้หลายคน) --</option>';
+  dropdown.innerHTML = '<option value="">-- ➕ หรือคลิกเลือกจากเมนูรายชื่อ --</option>';
 
   // Group: ฝ่ายงานและกลุ่มเป้าหมาย (4 ฝ่าย + ครูทุกคน)
   const grpRoles = document.createElement('optgroup');
@@ -342,17 +361,65 @@ function populateTeacherDropdowns() {
   dropdown.appendChild(grpRoles);
 
   // Group: รายชื่อครูและบุคลากรจาก Google Sheet
-  if (AppState.teachers && AppState.teachers.length > 0) {
-    const grpTeachers = document.createElement('optgroup');
-    grpTeachers.label = 'รายชื่อครูและบุคลากร';
-    AppState.teachers.forEach(name => {
-      const opt = document.createElement('option');
-      opt.value = name;
-      opt.textContent = name;
-      grpTeachers.appendChild(opt);
-    });
-    dropdown.appendChild(grpTeachers);
+  const teachers = (AppState.teachers && AppState.teachers.length > 0) ? AppState.teachers : [
+    'นายสุโลธร ธนาวิชิตฤกษ์', 'นายณัฏฐ์  ไตรพุทธมาศ', 'สุจิตตรา  ปางสุข',
+    'นางสาวทิพย์สุคนธ์ อ่องเมือง', 'นางสาวธารณี สินศุข', 'นายธนโชค ขุนพิลึก',
+    'นางสาวสุวรรณี นิลประดับ', 'นางสาววรัญญา พิศแสนสุวรรณ', 'นายกฤษฎา  ผลพล',
+    'นางสาวนิศารัตน์  ฉิมขันธ์', 'นางสาวชลลดา ซ่อนกลิ่น', 'นายพิศณุ เพียสีนุ้ย',
+    'นายคเณศ ชุนสิทธิ์', 'นางสาวสุวนันท์ ศรสิทธิ์'
+  ];
+
+  const grpTeachers = document.createElement('optgroup');
+  grpTeachers.label = `รายชื่อครูและบุคลากร (${teachers.length} ท่าน)`;
+  teachers.forEach(name => {
+    const opt = document.createElement('option');
+    opt.value = name;
+    opt.textContent = `👨‍🏫 ${name}`;
+    grpTeachers.appendChild(opt);
+  });
+  dropdown.appendChild(grpTeachers);
+}
+
+function renderTeacherPills(filter = '') {
+  const container = document.getElementById('teacherQuickPillsContainer');
+  const countBadge = document.getElementById('teacherCountBadge');
+  if (!container) return;
+
+  const q = (filter || '').trim().toLowerCase();
+  const teachers = (AppState.teachers && AppState.teachers.length > 0) ? AppState.teachers : [
+    'นายสุโลธร ธนาวิชิตฤกษ์', 'นายณัฏฐ์  ไตรพุทธมาศ', 'สุจิตตรา  ปางสุข',
+    'นางสาวทิพย์สุคนธ์ อ่องเมือง', 'นางสาวธารณี สินศุข', 'นายธนโชค ขุนพิลึก',
+    'นางสาวสุวรรณี นิลประดับ', 'นางสาววรัญญา พิศแสนสุวรรณ', 'นายกฤษฎา  ผลพล',
+    'นางสาวนิศารัตน์  ฉิมขันธ์', 'นางสาวชลลดา ซ่อนกลิ่น', 'นายพิศณุ เพียสีนุ้ย',
+    'นายคเณศ ชุนสิทธิ์', 'นางสาวสุวนันท์ ศรสิทธิ์'
+  ];
+
+  if (countBadge) countBadge.textContent = `${teachers.length} ท่าน`;
+
+  const filtered = q ? teachers.filter(t => t.toLowerCase().includes(q)) : teachers;
+
+  if (filtered.length === 0) {
+    container.innerHTML = `<span style="font-size: 11.5px; color: #94a3b8; font-style: italic; padding: 4px;">ไม่พบชื่อครูที่ค้นหา "${escapeHtml(filter)}"</span>`;
+    return;
   }
+
+  container.innerHTML = filtered.map(name => {
+    const isSelected = currentDirectorAssignees.includes(name);
+    return `
+      <button type="button" class="assignee-pill-btn teacher-chip ${isSelected ? 'active' : ''}"
+              onclick="toggleAssignee('${escapeHtml(name)}')"
+              data-name="${escapeHtml(name)}"
+              title="คลิกเพื่อเลือก/ยกเลิก ${escapeHtml(name)}"
+              style="font-size: 11.5px; padding: 2px 8px; border-radius: 6px;">
+        <i class="fa-solid fa-chalkboard-user ${isSelected ? 'text-blue-600' : 'text-slate-500'}"></i>
+        <span>${escapeHtml(name)}</span>
+      </button>
+    `;
+  }).join('');
+}
+
+function filterTeacherPills(query) {
+  renderTeacherPills(query);
 }
 
 function toggleAssignee(name) {
@@ -1222,6 +1289,8 @@ async function saveInboundDocument(e) {
       title,
       fileName: primaryFile.name,
       fileType: primaryFile.type,
+      cleanOriginalDataUrl: primaryFile.dataUrl,
+      cleanOriginalBytes: primaryFile.bytes,
       originalDataUrl: primaryFile.dataUrl,
       stampedDataUrl: primaryStampedDataUrl,
       stamp1Pos: stamp1Pos,
@@ -1229,6 +1298,8 @@ async function saveInboundDocument(e) {
       files: filesList,
       status: 'รอเสนอ ผอ.', // Step 1 complete -> Next is Step 2
       step: 1,
+      isNew: true,
+      isRecentlyAdded: true,
       proposalData: null,
       directorData: null,
       assignee: '-', // Pending full completion
@@ -1316,6 +1387,16 @@ function reindexRecords() {
   });
 }
 
+function getNewBadge(r) {
+  if (!r) return '';
+  const todayDisplay = (typeof ThaiDateUtil !== 'undefined') ? ThaiDateUtil.formatDisplayDate(new Date()) : '';
+  const rDateDisplay = (typeof ThaiDateUtil !== 'undefined' && r.receiveDate) ? ThaiDateUtil.formatDisplayDate(r.receiveDate) : '';
+  const isToday = !!(todayDisplay && rDateDisplay && todayDisplay === rDateDisplay);
+  const isNew = r.isNew || r.isRecentlyAdded || (r.status === 'รอเสนอ ผอ.' && isToday);
+  if (!isNew) return '';
+  return `<span class="badge-new-pill" title="หนังสือรับใหม่"><span style="display:inline-block;width:5px;height:5px;background:#fff;border-radius:50%;animation:blinker 1s linear infinite;"></span>NEW</span>`;
+}
+
 function renderAllTables() {
   renderInboundTable();
   renderPendingTable();
@@ -1351,7 +1432,7 @@ function renderInboundTable() {
   tbody.innerHTML = displayRecords.map((r, i) => `
     <tr>
       <td style="text-align: center; font-weight: 600;">${i + 1}</td>
-      <td style="font-weight: 600; color: #2563eb;">${escapeHtml(r.bookNo)}</td>
+      <td style="font-weight: 600; color: #2563eb;">${escapeHtml(r.bookNo)} ${getNewBadge(r)}</td>
       <td>
         <div>${escapeHtml(ThaiDateUtil.formatDisplayDate(r.receiveDate))}</div>
         <div style="font-size: 11.5px; color: #64748b;">${escapeHtml(r.receiveTime)}</div>
@@ -1430,7 +1511,7 @@ function renderPendingTable() {
     return `
       <tr>
         <td style="text-align: center; font-weight: 600;">${i + 1}</td>
-        <td style="font-weight: 600; color: #2563eb;">${escapeHtml(r.bookNo)}</td>
+        <td style="font-weight: 600; color: #2563eb;">${escapeHtml(r.bookNo)} ${getNewBadge(r)}</td>
         <td>${escapeHtml(ThaiDateUtil.formatDisplayDate(r.receiveDate))}</td>
         <td>
           <a href="javascript:void(0)" onclick="viewDocument('${r.id}')" title="คลิกเพื่อดูเอกสาร" style="font-weight: 500; color: #1e3a5f; text-decoration: none; display: inline-flex; align-items: center; gap: 4px;">
@@ -1516,7 +1597,7 @@ function renderSearchTable(filteredRecords = null) {
   tbody.innerHTML = dataset.map((r, i) => `
     <tr>
       <td style="text-align: center;">${i + 1}</td>
-      <td style="font-weight: 600; color: #1e40af;">${escapeHtml(r.bookNo)}</td>
+      <td style="font-weight: 600; color: #1e40af;">${escapeHtml(r.bookNo)} ${getNewBadge(r)}</td>
       <td>${escapeHtml(ThaiDateUtil.formatDisplayDate(r.receiveDate))}</td>
       <td>${escapeHtml(r.title)}</td>
       <td>
@@ -1536,27 +1617,65 @@ function renderSearchTable(filteredRecords = null) {
   `).join('');
 }
 
+// Robust document file downloader (supports memory dataUrl and Google Drive fetching/fallback)
+async function downloadDocumentFile(doc, targetFile = null) {
+  if (!doc) return;
+  const f = targetFile || (doc.files && doc.files.length > 0 ? doc.files[0] : null);
+  let dataUrl = (f && (f.stampedDataUrl || f.dataUrl || f.originalDataUrl)) || doc.stampedDataUrl || doc.originalDataUrl;
+
+  const isPdf = doc.fileType === 'application/pdf' || (f && f.type === 'application/pdf') || (doc.fileName && doc.fileName.toLowerCase().endsWith('.pdf'));
+  const ext = isPdf ? 'pdf' : 'png';
+  const cleanBookNo = (doc.bookNo || 'เอกสาร').replace(/[\/\\?%*:|"<>]/g, '-');
+  const fileName = (f && f.name) ? f.name : `หนังสือรับ_${cleanBookNo}_ประทับตรา.${ext}`;
+
+  if (dataUrl) {
+    downloadFile(dataUrl, fileName);
+    showToast(`กำลังดาวน์โหลดเอกสารเลขที่: ${doc.bookNo}`, 'success');
+    return;
+  }
+
+  // If dataUrl not in memory, fetch from Google Drive via GAS or trigger direct download
+  const driveUrl = (f && f.driveFileUrl) || doc.driveFileUrl;
+  if (driveUrl) {
+    showToast('กำลังเตรียมไฟล์เอกสารจาก Google Drive...', 'info');
+    try {
+      const loaded = await fetchFileFromDriveViaGas(driveUrl);
+      if (loaded && loaded.dataUrl) {
+        doc.stampedDataUrl = loaded.dataUrl;
+        if (f) f.stampedDataUrl = loaded.dataUrl;
+        saveRecordsToStorage();
+        downloadFile(loaded.dataUrl, fileName);
+        showToast(`ดาวน์โหลดเอกสารเลขที่: ${doc.bookNo} เรียบร้อยแล้ว`, 'success');
+        return;
+      }
+    } catch (e) {
+      console.warn('Fetch from Drive via GAS failed, falling back to direct download link:', e);
+    }
+
+    // Direct download link fallback
+    const fileId = extractDriveFileId(driveUrl);
+    if (fileId) {
+      window.open(`https://drive.google.com/uc?export=download&id=${fileId}`, '_blank');
+    } else {
+      window.open(driveUrl, '_blank');
+    }
+    showToast(`เปิดลิงก์ดาวน์โหลดเอกสาร Google Drive แล้ว`, 'success');
+    return;
+  }
+
+  showToast('ไม่พบไฟล์เอกสารสำหรับดาวน์โหลด กรุณาตรวจสอบการเชื่อมต่ออินเทอร์เน็ตหรือ Google Drive', 'warning');
+}
+
 // Direct download without viewing modal
-function downloadRecordDirectly(docId) {
+async function downloadRecordDirectly(docId) {
   const doc = AppState.records.find(r => r.id === docId);
   if (!doc) return;
 
   const files = (doc.files && doc.files.length > 0) ? doc.files : null;
   if (files && files.length > 1) {
-    downloadAllDocFiles(doc);
+    await downloadAllDocFiles(doc);
   } else {
-    const dataUrl = doc.stampedDataUrl || doc.originalDataUrl;
-    if (!dataUrl) {
-      showToast('ไม่พบไฟล์เอกสารสำหรับดาวน์โหลด', 'warning');
-      return;
-    }
-
-    const ext = doc.fileType === 'application/pdf' ? 'pdf' : 'png';
-    const cleanBookNo = (doc.bookNo || 'เอกสาร').replace(/[\/\\?%*:|"<>]/g, '-');
-    const fileName = `หนังสือรับ_${cleanBookNo}_ประทับตรา.${ext}`;
-
-    downloadFile(dataUrl, fileName);
-    showToast(`กำลังดาวน์โหลดเอกสารเลขที่: ${doc.bookNo}`, 'success');
+    await downloadDocumentFile(doc);
   }
 }
 
@@ -1901,13 +2020,20 @@ async function handleSaveProposal() {
     doc.proposalCustomPos = stamp2Pos;
 
     if (doc.fileType === 'application/pdf') {
-      const originalBytes = await ensureDocumentBytes(doc);
+      const docBytesInfo = await ensureDocumentBytes(doc);
+      const originalBytes = docBytesInfo.bytes;
       if (!originalBytes || originalBytes.length === 0) {
         throw new Error('ไม่พบไฟล์เอกสาร PDF ต้นฉบับในเครื่องหรือบน Google Drive');
       }
+
+      // If document is clean pristine original, stamp both stamp1 and stamp2.
+      // If document already had Stamp 1 stamped into it (from Google Drive or previous save),
+      // DO NOT stamp Stamp 1 again! Only stamp Stamp 2 to prevent duplicate stamp 1!
+      const shouldStamp1 = docBytesInfo.isClean;
+
       const stampedPdfBytes = await StampEngine.stampPdfDocument({
         pdfBytes: originalBytes,
-        stamp1Canvas: stamp1.canvas,
+        stamp1Canvas: shouldStamp1 ? stamp1.canvas : null,
         stamp2Canvas: stamp2.canvas,
         stamp1Pos: stamp1Pos,
         stamp2Pos: stamp2Pos
@@ -1915,13 +2041,15 @@ async function handleSaveProposal() {
       const blob = new Blob([stampedPdfBytes], { type: 'application/pdf' });
       doc.stampedDataUrl = await blobToDataUrl(blob);
     } else {
-      if (!doc.originalDataUrl && doc.driveFileUrl) {
+      if (!doc.cleanOriginalDataUrl && !doc.originalDataUrl && doc.driveFileUrl) {
         const loaded = await fetchFileFromDriveViaGas(doc.driveFileUrl);
         if (loaded && loaded.dataUrl) doc.originalDataUrl = loaded.dataUrl;
       }
+      const baseImg = doc.cleanOriginalDataUrl || doc.originalDataUrl;
+      const shouldStamp1 = !!doc.cleanOriginalDataUrl;
       const stampedImg = await StampEngine.stampImageDocument({
-        imageSource: doc.originalDataUrl,
-        stamp1Canvas: stamp1.canvas,
+        imageSource: baseImg,
+        stamp1Canvas: shouldStamp1 ? stamp1.canvas : null,
         stamp2Canvas: stamp2.canvas,
         stamp1Pos: stamp1Pos,
         stamp2Pos: stamp2Pos
@@ -2195,6 +2323,9 @@ function openDirectorModal(docId) {
 
   // Assignee setup (รองรับเพิ่มมากกว่า 1 คน + ฝ่ายงาน)
   populateTeacherDropdowns();
+  renderTeacherPills();
+  const searchInput = document.getElementById('teacherSearchInput');
+  if (searchInput) searchInput.value = '';
   const rawAssignee = (doc.assignee && doc.assignee !== '-') ? doc.assignee : '';
   currentDirectorAssignees = rawAssignee ? rawAssignee.split(',').map(s => s.trim()).filter(Boolean) : [];
   syncAssigneeUI();
@@ -2322,14 +2453,22 @@ async function handleSaveDirectorComment() {
     doc.directorCustomPos = stamp3Pos;
 
     if (doc.fileType === 'application/pdf') {
-      const originalBytes = await ensureDocumentBytes(doc);
+      const docBytesInfo = await ensureDocumentBytes(doc);
+      const originalBytes = docBytesInfo.bytes;
       if (!originalBytes || originalBytes.length === 0) {
         throw new Error('ไม่พบเอกสาร PDF ต้นฉบับจากระบบหรือ Google Drive');
       }
+
+      // If document is clean pristine original, stamp all 3 stamps.
+      // If document already had Stamp 1 and Stamp 2 baked into it (from previous steps),
+      // DO NOT re-stamp Stamp 1 or Stamp 2! Only stamp Stamp 3 to prevent duplicates!
+      const shouldStamp1 = docBytesInfo.isClean;
+      const shouldStamp2 = docBytesInfo.isClean && stamp2;
+
       const stampedPdfBytes = await StampEngine.stampPdfDocument({
         pdfBytes: originalBytes,
-        stamp1Canvas: stamp1.canvas,
-        stamp2Canvas: stamp2 ? stamp2.canvas : null,
+        stamp1Canvas: shouldStamp1 ? stamp1.canvas : null,
+        stamp2Canvas: shouldStamp2 ? stamp2.canvas : null,
         stamp3Canvas: stamp3.canvas,
         stamp1Pos: stamp1Pos,
         stamp2Pos: stamp2Pos,
@@ -2338,14 +2477,17 @@ async function handleSaveDirectorComment() {
       const blob = new Blob([stampedPdfBytes], { type: 'application/pdf' });
       doc.stampedDataUrl = await blobToDataUrl(blob);
     } else {
-      if (!doc.originalDataUrl && doc.driveFileUrl) {
+      if (!doc.cleanOriginalDataUrl && !doc.originalDataUrl && doc.driveFileUrl) {
         const loaded = await fetchFileFromDriveViaGas(doc.driveFileUrl);
         if (loaded && loaded.dataUrl) doc.originalDataUrl = loaded.dataUrl;
       }
+      const baseImg = doc.cleanOriginalDataUrl || doc.originalDataUrl;
+      const shouldStamp1 = !!doc.cleanOriginalDataUrl;
+      const shouldStamp2 = !!doc.cleanOriginalDataUrl && stamp2;
       const stampedImg = await StampEngine.stampImageDocument({
-        imageSource: doc.originalDataUrl,
-        stamp1Canvas: stamp1.canvas,
-        stamp2Canvas: stamp2 ? stamp2.canvas : null,
+        imageSource: baseImg,
+        stamp1Canvas: shouldStamp1 ? stamp1.canvas : null,
+        stamp2Canvas: shouldStamp2 ? stamp2.canvas : null,
         stamp3Canvas: stamp3.canvas,
         stamp1Pos: stamp1Pos,
         stamp2Pos: stamp2Pos,
@@ -4038,19 +4180,9 @@ function setupDownloadButtons(doc, currentFile, files) {
   let downloadAllBtn = document.getElementById('btnDownloadAllDocs');
 
   if (downloadBtn) {
-    const isPrimary = !!currentFile.isPrimary || (files && files[0] === currentFile);
-    const isStamped = isPrimary && (currentFile.stampedDataUrl || doc.stampedDataUrl);
     const shortName = currentFile.name.length > 25 ? (currentFile.name.slice(0, 22) + '...') : currentFile.name;
     downloadBtn.innerHTML = `<i class="fa-solid fa-download"></i> ดาวน์โหลดไฟล์นี้ (${escapeHtml(shortName)})`;
-    downloadBtn.onclick = () => {
-      const dataUrl = currentFile.stampedDataUrl || currentFile.originalDataUrl || doc.stampedDataUrl || doc.originalDataUrl;
-      const ext = currentFile.type === 'application/pdf' ? 'pdf' : 'png';
-      const cleanBookNo = (doc.bookNo || 'เอกสาร').replace(/[\/\\?%*:|"<>]/g, '-');
-      const suffix = isStamped ? '_ประทับตรา' : '';
-      const fname = currentFile.name || `หนังสือรับ_${cleanBookNo}${suffix}.${ext}`;
-      downloadFile(dataUrl, fname);
-      showToast(`ดาวน์โหลดไฟล์: ${currentFile.name}`, 'success');
-    };
+    downloadBtn.onclick = () => downloadDocumentFile(doc, currentFile);
   }
 
   const modalFooter = document.querySelector('#documentViewModal .modal-footer');
@@ -4073,7 +4205,7 @@ function setupDownloadButtons(doc, currentFile, files) {
   }
 }
 
-function downloadAllDocFiles(doc) {
+async function downloadAllDocFiles(doc) {
   const files = (doc.files && doc.files.length > 0) ? doc.files : [{
     name: doc.fileName || 'หนังสือรับ.pdf',
     type: doc.fileType || 'application/pdf',
@@ -4082,19 +4214,14 @@ function downloadAllDocFiles(doc) {
     isPrimary: true
   }];
 
-  const cleanBookNo = (doc.bookNo || 'เอกสาร').replace(/[\/\\?%*:|"<>]/g, '-');
-  files.forEach((f, idx) => {
-    setTimeout(() => {
-      const dataUrl = f.stampedDataUrl || f.originalDataUrl || doc.stampedDataUrl || doc.originalDataUrl;
-      if (dataUrl) {
-        const ext = f.type === 'application/pdf' ? 'pdf' : 'png';
-        const suffix = (idx === 0) ? '_ประทับตรา' : `_แนบ${idx}`;
-        const name = f.name || `หนังสือรับ_${cleanBookNo}${suffix}.${ext}`;
-        downloadFile(dataUrl, name);
-      }
-    }, idx * 450);
-  });
   showToast(`กำลังเริ่มดาวน์โหลดไฟล์ทั้งหมด (${files.length} ไฟล์)...`, 'info');
+  for (let idx = 0; idx < files.length; idx++) {
+    const f = files[idx];
+    await downloadDocumentFile(doc, f);
+    if (idx < files.length - 1) {
+      await new Promise(r => setTimeout(r, 600));
+    }
+  }
 }
 
 function downloadFile(dataUrl, fileName) {
@@ -4634,18 +4761,38 @@ function blobToDataUrl(blob) {
 }
 
 function dataUrlToBytes(dataUrl) {
-  return new Promise((resolve) => {
+  return new Promise(async (resolve) => {
     if (!dataUrl || typeof dataUrl !== 'string') {
       resolve(null);
       return;
     }
+    // 1. Try fast binary fetch for data URLs first (avoids atob and latin-1 string issues)
+    try {
+      if (dataUrl.startsWith('data:') && typeof fetch === 'function') {
+        const res = await fetch(dataUrl);
+        const buf = await res.arrayBuffer();
+        if (buf && buf.byteLength > 0) {
+          resolve(new Uint8Array(buf));
+          return;
+        }
+      }
+    } catch (eFetch) {
+      // Continue to fallback decoder
+    }
+
+    // 2. Safe base64 decoding with padding normalization
     try {
       const commaIdx = dataUrl.indexOf(',');
-      const base64Str = (commaIdx >= 0 ? dataUrl.slice(commaIdx + 1) : dataUrl).replace(/\s/g, '');
+      let base64Str = (commaIdx >= 0 ? dataUrl.slice(commaIdx + 1) : dataUrl).replace(/[^A-Za-z0-9+/=]/g, '');
       if (!base64Str) {
         resolve(null);
         return;
       }
+      const rem = base64Str.length % 4;
+      if (rem === 2) base64Str += '==';
+      else if (rem === 3) base64Str += '=';
+      else if (rem === 1) base64Str = base64Str.slice(0, -1);
+
       const binary = atob(base64Str);
       const bytes = new Uint8Array(binary.length);
       for (let i = 0; i < binary.length; i++) {
@@ -4684,55 +4831,78 @@ async function fetchFileFromDriveViaGas(driveUrl) {
   return null;
 }
 
+// Returns { bytes, isClean } where isClean indicates un-stamped pristine original file
 async function ensureDocumentBytes(doc) {
-  if (!doc) return null;
+  if (!doc) return { bytes: null, isClean: false };
 
-  // 1. In-memory Uint8Array
-  if (doc.bytes instanceof Uint8Array && doc.bytes.length > 0) {
-    return doc.bytes;
+  // 1. Pristine un-stamped original bytes (prevents stamp duplication)
+  if (doc.cleanOriginalBytes instanceof Uint8Array && doc.cleanOriginalBytes.length > 0) {
+    return { bytes: doc.cleanOriginalBytes, isClean: true };
+  }
+  if (doc.cleanOriginalDataUrl) {
+    const b = await dataUrlToBytes(doc.cleanOriginalDataUrl);
+    if (b && b.length > 0) {
+      doc.cleanOriginalBytes = b;
+      return { bytes: b, isClean: true };
+    }
   }
 
-  // 2. originalDataUrl
+  // 2. In-memory Uint8Array
+  if (doc.bytes instanceof Uint8Array && doc.bytes.length > 0) {
+    return { bytes: doc.bytes, isClean: false };
+  }
+
+  // 3. originalDataUrl
   if (doc.originalDataUrl) {
     const b = await dataUrlToBytes(doc.originalDataUrl);
-    if (b && b.length > 0) return b;
+    if (b && b.length > 0) return { bytes: b, isClean: false };
   }
 
-  // 3. stampedDataUrl
+  // 4. stampedDataUrl
   if (doc.stampedDataUrl) {
     const b = await dataUrlToBytes(doc.stampedDataUrl);
-    if (b && b.length > 0) return b;
+    if (b && b.length > 0) return { bytes: b, isClean: false };
   }
 
-  // 4. Files array
+  // 5. Files array
   if (Array.isArray(doc.files) && doc.files.length > 0) {
     for (const f of doc.files) {
-      if (f.bytes instanceof Uint8Array && f.bytes.length > 0) return f.bytes;
+      if (f.cleanOriginalBytes instanceof Uint8Array && f.cleanOriginalBytes.length > 0) {
+        return { bytes: f.cleanOriginalBytes, isClean: true };
+      }
+      if (f.cleanOriginalDataUrl) {
+        const b = await dataUrlToBytes(f.cleanOriginalDataUrl);
+        if (b && b.length > 0) {
+          f.cleanOriginalBytes = b;
+          return { bytes: b, isClean: true };
+        }
+      }
+      if (f.bytes instanceof Uint8Array && f.bytes.length > 0) return { bytes: f.bytes, isClean: false };
       if (f.originalDataUrl) {
         const b = await dataUrlToBytes(f.originalDataUrl);
-        if (b && b.length > 0) return b;
+        if (b && b.length > 0) return { bytes: b, isClean: false };
       }
       if (f.stampedDataUrl) {
         const b = await dataUrlToBytes(f.stampedDataUrl);
-        if (b && b.length > 0) return b;
+        if (b && b.length > 0) return { bytes: b, isClean: false };
       }
     }
   }
 
-  // 5. Fetch from Google Drive via GAS Web App proxy (enables cross-device stamping and positioning!)
+  // 6. Fetch from Google Drive via GAS Web App proxy
   if (doc.driveFileUrl) {
     const loaded = await fetchFileFromDriveViaGas(doc.driveFileUrl);
     if (loaded && loaded.dataUrl) {
-      doc.originalDataUrl = loaded.dataUrl;
+      doc.stampedDataUrl = loaded.dataUrl;
       const b = await dataUrlToBytes(loaded.dataUrl);
       if (b && b.length > 0) {
         saveRecordsToStorage();
-        return b;
+        return { bytes: b, isClean: false };
       }
     }
   }
 
-  return null;
+  return { bytes: null, isClean: false };
 }
 
 /* ==========================================================================

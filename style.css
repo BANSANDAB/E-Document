@@ -2075,6 +2075,52 @@ body {
   gap: 5px;
 }
 
+.teacher-quick-pills-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  max-height: 120px;
+  overflow-y: auto;
+  padding: 6px;
+  background: #f8fafc;
+  border: 1px solid #cbd5e1;
+  border-radius: 8px;
+  margin-bottom: 8px;
+}
+
+.teacher-quick-pills-grid::-webkit-scrollbar {
+  width: 5px;
+}
+
+.teacher-quick-pills-grid::-webkit-scrollbar-thumb {
+  background: #cbd5e1;
+  border-radius: 4px;
+}
+
+/* NEW badge for newly added records */
+.badge-new-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  background: linear-gradient(135deg, #ef4444, #f97316);
+  color: #ffffff;
+  font-size: 10px;
+  font-weight: 700;
+  padding: 1px 7px;
+  border-radius: 9999px;
+  vertical-align: middle;
+  margin-left: 6px;
+  box-shadow: 0 1px 4px rgba(239, 68, 68, 0.35);
+  text-transform: uppercase;
+  letter-spacing: 0.5px;
+}
+
+@keyframes blinker {
+  50% {
+    opacity: 0.2;
+  }
+}
+
 .assignee-pill-btn {
   display: inline-flex;
   align-items: center;

@@ -35,7 +35,7 @@
   </script>
 
   <!-- Main Stylesheet -->
-  <link rel="stylesheet" href="style.css?v=25691105_11">
+  <link rel="stylesheet" href="style.css?v=25691109_2">
 </head>
 
 <body>
@@ -1235,7 +1235,10 @@
             </div>
 
             <!-- Quick Pill Buttons สำหรับฝ่ายงานหลัก และ ครูทุกคน -->
-            <div class="assignee-quick-pills" style="margin-bottom: 6px;">
+            <div style="font-size: 11px; font-weight: 600; color: #475569; margin-bottom: 4px;">
+              <i class="fa-solid fa-layer-group text-primary"></i> ฝ่ายงาน / กลุ่มเป้าหมาย:
+            </div>
+            <div class="assignee-quick-pills" style="margin-bottom: 8px;">
               <button type="button" class="assignee-pill-btn" onclick="toggleAssignee('ครูทุกคน')" data-name="ครูทุกคน">
                 <i class="fa-solid fa-star text-amber-500"></i> ครูทุกคน
               </button>
@@ -1253,10 +1256,24 @@
               </button>
             </div>
 
-            <!-- Dropdown สำหรับเลือกเพิ่มผู้รับผิดชอบ -->
+            <!-- รายชื่อครูและบุคลากร (คลิกเพื่อเลือก/ยกเลิก) -->
+            <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 4px;">
+              <span style="font-size: 11px; font-weight: 600; color: #475569;">
+                <i class="fa-solid fa-chalkboard-user text-primary"></i> รายชื่อครูและบุคลากรในโรงเรียน (คลิกที่ชื่อเพื่อเลือก):
+              </span>
+              <span id="teacherCountBadge" style="font-size: 10.5px; background: #e0f2fe; color: #0369a1; padding: 1px 7px; border-radius: 9999px; font-weight: 600;">14 ท่าน</span>
+            </div>
+            <div style="margin-bottom: 6px;">
+              <input type="text" id="teacherSearchInput" class="form-control" placeholder="🔍 พิมพ์ค้นหาชื่อ-นามสกุลครู..." oninput="filterTeacherPills(this.value)" style="font-size: 12px; padding: 4px 8px; height: 30px;">
+            </div>
+            <div id="teacherQuickPillsContainer" class="teacher-quick-pills-grid">
+              <!-- Dynamically populated teacher chips -->
+            </div>
+
+            <!-- Dropdown ทางเลือกสำหรับเลือกเพิ่มผู้รับผิดชอบ -->
             <div style="margin-bottom: 6px;">
               <select id="directorAssigneeSelect" class="form-control" onchange="onAssigneeSelectChange(this)">
-                <option value="">-- ➕ คลิกเพื่อเลือกเพิ่มผู้รับผิดชอบ (เลือกได้หลายคน) --</option>
+                <option value="">-- ➕ หรือคลิกเลือกจากเมนูรายชื่อ --</option>
               </select>
             </div>
 
@@ -1771,9 +1788,9 @@
   </footer>
 
   <!-- Scripts in dependency order -->
-  <script src="stampAssets.js?v=25691105_11"></script>
-  <script src="stampEngine.js?v=25691105_11"></script>
-  <script src="app.js?v=25691105_11"></script>
+  <script src="stampAssets.js?v=25691109_2"></script>
+  <script src="stampEngine.js?v=25691109_2"></script>
+  <script src="app.js?v=25691109_2"></script>
 </body>
 
 </html>

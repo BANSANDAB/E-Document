@@ -66,7 +66,7 @@ const StampEngine = (function () {
 
   function getStampAsset(stampKey) {
     // 1. Always prioritize current image files directly from folder with cache-busting
-    const ver = '25691105_11';
+    const ver = '25691109_2';
     if (stampKey === 'stamp1') return `./ตราปั้มหนังสือรับ.png?v=${ver}`;
     if (stampKey === 'stamp2') return `./ตราปั้มหนังสือรับ 2.png?v=${ver}`;
     if (stampKey === 'stamp3') return `./ตราปั้มหนังสือรับ 3.png?v=${ver}`;
@@ -654,15 +654,31 @@ const StampEngine = (function () {
       }
     }
     if (!bytes || bytes.length === 0) {
-      const dataUrl = stampCanvas.toDataURL('image/png');
-      const commaIdx = dataUrl.indexOf(',');
-      let b64 = (commaIdx >= 0 ? dataUrl.slice(commaIdx + 1) : dataUrl).replace(/\s/g, '');
-      while (b64.length % 4 !== 0) b64 += '=';
-      const binaryString = atob(b64);
-      bytes = new Uint8Array(binaryString.length);
-      for (let i = 0; i < binaryString.length; i++) {
-        bytes[i] = binaryString.charCodeAt(i);
+      try {
+        const dataUrl = stampCanvas.toDataURL('image/png');
+        if (typeof fetch === 'function') {
+          const res = await fetch(dataUrl);
+          bytes = new Uint8Array(await res.arrayBuffer());
+        } else {
+          const commaIdx = dataUrl.indexOf(',');
+          let b64 = (commaIdx >= 0 ? dataUrl.slice(commaIdx + 1) : dataUrl).replace(/[^A-Za-z0-9+/=]/g, '');
+          const rem = b64.length % 4;
+          if (rem === 2) b64 += '==';
+          else if (rem === 3) b64 += '=';
+          else if (rem === 1) b64 = b64.slice(0, -1);
+          const binaryString = atob(b64);
+          bytes = new Uint8Array(binaryString.length);
+          for (let i = 0; i < binaryString.length; i++) {
+            bytes[i] = binaryString.charCodeAt(i);
+          }
+        }
+      } catch (eFallback) {
+        console.warn('Canvas toDataURL fallback failed:', eFallback);
       }
+    }
+    if (!bytes || bytes.length === 0) {
+      console.error('Could not extract bytes from stamp canvas');
+      return;
     }
     const stampImage = await pdfDoc.embedPng(bytes);
     const totalPages = pages.length;
