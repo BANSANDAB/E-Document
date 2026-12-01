@@ -2019,9 +2019,11 @@ async function handleSaveProposal() {
     doc.stamp2Pos = stamp2Pos;
     doc.proposalCustomPos = stamp2Pos;
 
-    if (doc.fileType === 'application/pdf') {
-      const docBytesInfo = await ensureDocumentBytes(doc);
-      const originalBytes = docBytesInfo.bytes;
+    const docBytesInfo = await ensureDocumentBytes(doc);
+    const originalBytes = docBytesInfo.bytes;
+    const isPdf = isPdfBytes(originalBytes) || (doc.fileType === 'application/pdf' && !(doc.cleanOriginalDataUrl || doc.originalDataUrl || doc.stampedDataUrl || '').startsWith('data:image/'));
+
+    if (isPdf) {
       if (!originalBytes || originalBytes.length === 0) {
         throw new Error('ไม่พบไฟล์เอกสาร PDF ต้นฉบับในเครื่องหรือบน Google Drive');
       }
@@ -2041,11 +2043,14 @@ async function handleSaveProposal() {
       const blob = new Blob([stampedPdfBytes], { type: 'application/pdf' });
       doc.stampedDataUrl = await blobToDataUrl(blob);
     } else {
-      if (!doc.cleanOriginalDataUrl && !doc.originalDataUrl && doc.driveFileUrl) {
+      if (!doc.cleanOriginalDataUrl && !doc.originalDataUrl && !doc.stampedDataUrl && doc.driveFileUrl) {
         const loaded = await fetchFileFromDriveViaGas(doc.driveFileUrl);
-        if (loaded && loaded.dataUrl) doc.originalDataUrl = loaded.dataUrl;
+        if (loaded && loaded.dataUrl) {
+          doc.stampedDataUrl = loaded.dataUrl;
+          if (loaded.mimeType) doc.fileType = loaded.mimeType;
+        }
       }
-      const baseImg = doc.cleanOriginalDataUrl || doc.originalDataUrl;
+      const baseImg = doc.cleanOriginalDataUrl || doc.originalDataUrl || doc.stampedDataUrl;
       const shouldStamp1 = !!doc.cleanOriginalDataUrl;
       const stampedImg = await StampEngine.stampImageDocument({
         imageSource: baseImg,
@@ -2452,9 +2457,11 @@ async function handleSaveDirectorComment() {
     doc.stamp3Pos = stamp3Pos;
     doc.directorCustomPos = stamp3Pos;
 
-    if (doc.fileType === 'application/pdf') {
-      const docBytesInfo = await ensureDocumentBytes(doc);
-      const originalBytes = docBytesInfo.bytes;
+    const docBytesInfo = await ensureDocumentBytes(doc);
+    const originalBytes = docBytesInfo.bytes;
+    const isPdf = isPdfBytes(originalBytes) || (doc.fileType === 'application/pdf' && !(doc.cleanOriginalDataUrl || doc.originalDataUrl || doc.stampedDataUrl || '').startsWith('data:image/'));
+
+    if (isPdf) {
       if (!originalBytes || originalBytes.length === 0) {
         throw new Error('ไม่พบเอกสาร PDF ต้นฉบับจากระบบหรือ Google Drive');
       }
@@ -2477,11 +2484,14 @@ async function handleSaveDirectorComment() {
       const blob = new Blob([stampedPdfBytes], { type: 'application/pdf' });
       doc.stampedDataUrl = await blobToDataUrl(blob);
     } else {
-      if (!doc.cleanOriginalDataUrl && !doc.originalDataUrl && doc.driveFileUrl) {
+      if (!doc.cleanOriginalDataUrl && !doc.originalDataUrl && !doc.stampedDataUrl && doc.driveFileUrl) {
         const loaded = await fetchFileFromDriveViaGas(doc.driveFileUrl);
-        if (loaded && loaded.dataUrl) doc.originalDataUrl = loaded.dataUrl;
+        if (loaded && loaded.dataUrl) {
+          doc.stampedDataUrl = loaded.dataUrl;
+          if (loaded.mimeType) doc.fileType = loaded.mimeType;
+        }
       }
-      const baseImg = doc.cleanOriginalDataUrl || doc.originalDataUrl;
+      const baseImg = doc.cleanOriginalDataUrl || doc.originalDataUrl || doc.stampedDataUrl;
       const shouldStamp1 = !!doc.cleanOriginalDataUrl;
       const shouldStamp2 = !!doc.cleanOriginalDataUrl && stamp2;
       const stampedImg = await StampEngine.stampImageDocument({
@@ -4142,14 +4152,21 @@ function viewDocument(docId, fileIndex = 0) {
   }
 
   if (!fileDataUrl && doc.driveFileUrl) {
+    const driveUrls = String(doc.driveFileUrl).split(/\r?\n/).map(u => u.trim()).filter(Boolean);
+    const linksHtml = driveUrls.map((u, idx) => `
+      <a href="${escapeHtml(u)}" target="_blank" rel="noopener noreferrer" class="btn btn-primary" style="padding: 10px 20px; margin: 4px;">
+        <i class="fa-solid fa-arrow-up-right-from-square"></i> ${driveUrls.length > 1 ? `เปิดดูไฟล์ที่ ${idx + 1} บน Google Drive` : 'เปิดดูไฟล์บน Google Drive'}
+      </a>
+    `).join('');
+
     viewerContainer.innerHTML = switcherHtml + `
       <div style="text-align:center; padding: 40px;">
         <i class="fa-solid fa-cloud-arrow-down" style="font-size: 52px; color: #0284c7; margin-bottom: 16px;"></i>
         <h4 style="margin-bottom: 8px;">เอกสารจัดเก็บบน Google Drive</h4>
         <p style="color: #64748b; margin-bottom: 24px; font-size: 14px;">ไฟล์เอกสารประทับตราถูกจัดเก็บบน Google Drive เรียบร้อยแล้ว</p>
-        <a href="${doc.driveFileUrl}" target="_blank" class="btn btn-primary" style="padding: 10px 20px;">
-          <i class="fa-solid fa-arrow-up-right-from-square"></i> เปิดดูไฟล์บน Google Drive
-        </a>
+        <div style="display:flex; flex-wrap:wrap; justify-content:center; gap:8px;">
+          ${linksHtml}
+        </div>
       </div>
     `;
     setupDownloadButtons(doc, currentFile, files);
@@ -4157,10 +4174,29 @@ function viewDocument(docId, fileIndex = 0) {
     return;
   }
 
+  if (AppState._viewerBlobUrl) {
+    try { URL.revokeObjectURL(AppState._viewerBlobUrl); } catch (_) {}
+    AppState._viewerBlobUrl = null;
+  }
+
   let bodyHtml = '';
-  if (currentFile.type === 'application/pdf') {
+  const isPdfView = currentFile.type === 'application/pdf' || (fileDataUrl && fileDataUrl.startsWith('data:application/pdf'));
+  if (isPdfView) {
+    let iframeSrc = fileDataUrl;
+    if (fileDataUrl && fileDataUrl.startsWith('data:')) {
+      try {
+        const commaIdx = fileDataUrl.indexOf(',');
+        const b64 = fileDataUrl.slice(commaIdx + 1).replace(/\s/g, '');
+        const bin = atob(b64);
+        const bytes = new Uint8Array(bin.length);
+        for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+        const blob = new Blob([bytes], { type: 'application/pdf' });
+        AppState._viewerBlobUrl = URL.createObjectURL(blob);
+        iframeSrc = AppState._viewerBlobUrl;
+      } catch (_) {}
+    }
     bodyHtml = `
-      <iframe src="${fileDataUrl}" style="width:100%; height:550px; border:none; border-radius:8px;"></iframe>
+      <iframe src="${iframeSrc}" style="width:100%; height:550px; border:none; border-radius:8px;"></iframe>
     `;
   } else {
     bodyHtml = `
@@ -4404,6 +4440,11 @@ function saveRecordsToStorage() {
     try {
       const safeRecords = AppState.records.map(r => {
         const clone = { ...r };
+        delete clone.cleanOriginalBytes;
+        delete clone.bytes;
+        if (clone.cleanOriginalDataUrl && clone.cleanOriginalDataUrl.length > 50000) {
+          clone.cleanOriginalDataUrl = '';
+        }
         if (clone.originalDataUrl && clone.originalDataUrl.length > 50000) {
           clone.originalDataUrl = '';
         }
@@ -4413,6 +4454,9 @@ function saveRecordsToStorage() {
         if (Array.isArray(clone.files)) {
           clone.files = clone.files.map(f => {
             const fClone = { ...f };
+            delete fClone.cleanOriginalBytes;
+            delete fClone.bytes;
+            if (fClone.cleanOriginalDataUrl && fClone.cleanOriginalDataUrl.length > 50000) fClone.cleanOriginalDataUrl = '';
             if (fClone.originalDataUrl && fClone.originalDataUrl.length > 50000) fClone.originalDataUrl = '';
             if (fClone.stampedDataUrl && fClone.stampedDataUrl.length > 50000) fClone.stampedDataUrl = '';
             return fClone;
@@ -4555,8 +4599,11 @@ async function syncInboundRecordsFromGas(isManual = false) {
         stamp1Pos: cached.stamp1Pos || null,
         stamp2Pos: cached.stamp2Pos || null,
         stamp3Pos: cached.stamp3Pos || null,
+        cleanOriginalDataUrl: cached.cleanOriginalDataUrl || '',
         originalDataUrl: cached.originalDataUrl || '',
         stampedDataUrl: cached.stampedDataUrl || '',
+        isNew: Boolean(cached.isNew),
+        isRecentlyAdded: Boolean(cached.isRecentlyAdded),
         fileName: cached.fileName || (sheetRec.bookNo ? `หนังสือรับ_${sheetRec.bookNo}.pdf` : 'เอกสาร.pdf'),
         fileType: cached.fileType || 'application/pdf',
         files: cached.files || [],
@@ -4894,6 +4941,8 @@ async function ensureDocumentBytes(doc) {
     const loaded = await fetchFileFromDriveViaGas(doc.driveFileUrl);
     if (loaded && loaded.dataUrl) {
       doc.stampedDataUrl = loaded.dataUrl;
+      if (loaded.mimeType) doc.fileType = loaded.mimeType;
+      if (loaded.fileName) doc.fileName = loaded.fileName;
       const b = await dataUrlToBytes(loaded.dataUrl);
       if (b && b.length > 0) {
         saveRecordsToStorage();
@@ -4903,6 +4952,11 @@ async function ensureDocumentBytes(doc) {
   }
 
   return { bytes: null, isClean: false };
+}
+
+function isPdfBytes(bytes) {
+  return bytes && bytes.length >= 4 &&
+    bytes[0] === 0x25 && bytes[1] === 0x50 && bytes[2] === 0x44 && bytes[3] === 0x46; // %PDF
 }
 
 /* ==========================================================================
@@ -5212,10 +5266,6 @@ function deleteOutboundRecord(id) {
 /* ==========================================================================
    MODULE: หนังสือคำสั่ง (Directives & Orders)
    ========================================================================== */
-function initOrderDateDropdowns() {
-  populateDateDropdowns('orderDay', 'orderMonth', 'orderYear', new Date());
-}
-
 function updateLatestOrderNoDisplay() {
   const hintEl = document.getElementById('latestOrderNoDisplay');
   const inputEl = document.getElementById('orderNo');
