@@ -202,6 +202,15 @@ function switchTab(tabId) {
   document.querySelectorAll('.tab-btn').forEach(b => b.classList.toggle('active', b.dataset.tab === tabId));
   document.querySelectorAll('.tab-content').forEach(c => c.classList.toggle('active', c.id === `tab-${tabId}`));
   updateKpiStats();
+
+  // Auto-sync from database when switching to Pending or Search tabs (throttled to 5s)
+  if ((tabId === 'pending' || tabId === 'search') && AppState.gasWebAppUrl) {
+    const now = Date.now();
+    if (!AppState._lastAutoSyncAt || (now - AppState._lastAutoSyncAt) > 5000) {
+      AppState._lastAutoSyncAt = now;
+      syncInboundRecordsFromGas(false);
+    }
+  }
 }
 
 /* ==========================================================================
@@ -1501,8 +1510,14 @@ function renderPendingTable() {
     return;
   }
 
-  // Show 5 items by default or all if toggled
-  const displayRecords = AppState.showAllPending ? AppState.records : AppState.records.slice(0, limit);
+  // Prioritize pending items (รอเสนอ ผอ. / รอ ผอ. ลงนาม) at the top so they are never hidden behind completed items
+  const pendingItems = AppState.records.filter(r => r.status !== 'เสร็จสิ้น');
+  const completedItems = AppState.records.filter(r => r.status === 'เสร็จสิ้น');
+  const orderedRecords = [...pendingItems, ...completedItems];
+
+  // Always show all pending items; when not expanded, cap total at max(limit, pendingItems.length)
+  const defaultSliceCount = Math.max(limit, pendingItems.length);
+  const displayRecords = AppState.showAllPending ? orderedRecords : orderedRecords.slice(0, defaultSliceCount);
 
   tbody.innerHTML = displayRecords.map((r, i) => {
     const isCompleted = r.status === 'เสร็จสิ้น';
@@ -4640,18 +4655,27 @@ async function syncToGasIfAvailable(action, payload) {
 
   try {
     let cleanPayload = payload;
-    if (action === 'saveRecord' && payload) {
+    if (payload && typeof payload === 'object') {
       cleanPayload = { ...payload };
-      // Strip duplicated base64 in root fields if files array is present
-      if (Array.isArray(cleanPayload.files) && cleanPayload.files.length > 0) {
-        delete cleanPayload.originalDataUrl;
-        delete cleanPayload.stampedDataUrl;
-        cleanPayload.files = cleanPayload.files.map(f => ({
-          name: f.name,
-          type: f.type,
-          size: f.size,
-          stampedDataUrl: f.stampedDataUrl || f.originalDataUrl
-        }));
+      // Always strip large internal-only fields (Uint8Array bytes / pristine un-stamped copies)
+      // so GAS POST payload stays compact and never exceeds Apps Script limits
+      delete cleanPayload.cleanOriginalBytes;
+      delete cleanPayload.cleanOriginalDataUrl;
+      delete cleanPayload.bytes;
+      delete cleanPayload.originalDataUrl;
+
+      if (action === 'saveRecord') {
+        if (Array.isArray(cleanPayload.files) && cleanPayload.files.length > 0) {
+          delete cleanPayload.stampedDataUrl;
+          cleanPayload.files = cleanPayload.files.map(f => ({
+            name: f.name,
+            type: f.type,
+            size: f.size,
+            stampedDataUrl: f.stampedDataUrl || f.originalDataUrl
+          }));
+        }
+      } else if (action === 'updateProposal' || action === 'completeDirector' || action === 'updateDirectorComment') {
+        delete cleanPayload.files;
       }
     }
 
