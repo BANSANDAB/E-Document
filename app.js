@@ -137,9 +137,18 @@ document.addEventListener('DOMContentLoaded', async () => {
   initSidebarState();
   updateGasStatusBadge();
 
+  // Initialize SystemGuard (Self-Healing, Auto-Retry Sync, Error Boundary)
+  if (typeof SystemGuard !== 'undefined') {
+    SystemGuard.init();
+  }
+
   // Load records from IndexedDB / Storage asynchronously
   await loadStoredRecords();
   await loadStoredOutboundAndOrderRecords();
+
+  if (typeof SystemGuard !== 'undefined') {
+    SystemGuard.validateAndHealRecords();
+  }
 
   updateLatestBookNoPlaceholder();
   updateLatestOrderNoDisplay();
@@ -151,6 +160,11 @@ document.addEventListener('DOMContentLoaded', async () => {
 
   // Load teachers asynchronously in background without blocking UI
   loadTeachersFromSheet();
+
+  // Flush any pending offline syncs once startup finishes
+  if (typeof SystemGuard !== 'undefined') {
+    SystemGuard.flushSyncQueue();
+  }
 });
 
 /* ==========================================================================
@@ -1407,9 +1421,9 @@ function getNewBadge(r) {
 }
 
 function renderAllTables() {
-  renderInboundTable();
-  renderPendingTable();
-  renderSearchTable();
+  try { renderInboundTable(); } catch (e) { if (typeof SystemGuard !== 'undefined') SystemGuard.logError('renderInboundTable', e); }
+  try { renderPendingTable(); } catch (e) { if (typeof SystemGuard !== 'undefined') SystemGuard.logError('renderPendingTable', e); }
+  try { renderSearchTable(); } catch (e) { if (typeof SystemGuard !== 'undefined') SystemGuard.logError('renderSearchTable', e); }
 }
 
 // 1. Table in Tab 1: รายการหนังสือรับ
@@ -4595,7 +4609,9 @@ async function syncInboundRecordsFromGas(isManual = false) {
     });
 
     // กำหนดรายการในระบบให้ตรงตามฐานข้อมูล Google Sheet 100%
+    const syncedIds = new Set();
     AppState.records = fetchedData.map((sheetRec, idx) => {
+      if (sheetRec.id) syncedIds.add(String(sheetRec.id));
       const cached = localFileCache.get(String(sheetRec.id)) || localFileCache.get('no_' + String(sheetRec.bookNo)) || {};
 
       return {
@@ -4625,6 +4641,18 @@ async function syncInboundRecordsFromGas(isManual = false) {
         updatedAt: sheetRec.updatedAt || cached.updatedAt || new Date().toISOString()
       };
     });
+
+    // Self-Healing: Keep any local record that is still pending offline sync so it is never lost
+    if (typeof SystemGuard !== 'undefined') {
+      const pendingIds = SystemGuard.getPendingSyncDocIds();
+      localFileCache.forEach((cachedRec, key) => {
+        if (!key.startsWith('no_') && cachedRec && cachedRec.id && pendingIds.has(String(cachedRec.id)) && !syncedIds.has(String(cachedRec.id))) {
+          AppState.records.unshift(cachedRec);
+          syncedIds.add(String(cachedRec.id));
+        }
+      });
+      SystemGuard.validateAndHealRecords();
+    }
 
     reindexRecords();
     saveRecordsToStorage();
@@ -4686,14 +4714,24 @@ async function syncToGasIfAvailable(action, payload) {
       body: JSON.stringify({ action, data: cleanPayload })
     });
     console.log('Synced to GAS Web App:', action);
+    if (typeof SystemGuard !== 'undefined' && payload && payload.id) {
+      SystemGuard.markSynced(action, payload.id);
+    }
   } catch (err) {
-    console.warn('GAS sync warning:', err);
+    console.warn('GAS sync warning (queued for auto-retry):', err);
+    if (typeof SystemGuard !== 'undefined') {
+      SystemGuard.logError(`syncToGas(${action})`, err);
+      SystemGuard.enqueueSync(action, payload);
+    }
   }
 }
 
 function openGasModal() {
   const input = document.getElementById('gasModalUrlInput');
   if (input) input.value = AppState.gasWebAppUrl || '';
+  if (typeof SystemGuard !== 'undefined') {
+    SystemGuard.renderHealthPanel();
+  }
   openModal('gasModal');
 }
 
@@ -5781,3 +5819,359 @@ function saveOrderRecordsToStorage() {
     } catch (e2) {}
   }
 }
+
+/* ==========================================================================
+   MODULE: SystemGuard (ระบบป้องกัน ซ่อมแซมตัวเอง และกู้คืนข้อมูลอัตโนมัติ)
+   ========================================================================== */
+const SystemGuard = (() => {
+  const QUEUE_KEY = 'edoc_pending_sync_queue';
+  const ERROR_KEY = 'edoc_error_log';
+  const BACKUP_KEY = 'edoc_auto_backup';
+  let initialized = false;
+  let isFlushing = false;
+
+  function loadJson(key, fallback) {
+    try {
+      const raw = localStorage.getItem(key);
+      return raw ? JSON.parse(raw) : fallback;
+    } catch (_) {
+      return fallback;
+    }
+  }
+
+  function saveJson(key, val) {
+    try {
+      localStorage.setItem(key, JSON.stringify(val));
+    } catch (_) {}
+  }
+
+  function logError(source, err) {
+    const msg = (err && err.message) ? err.message : String(err || 'Unknown error');
+    const logs = loadJson(ERROR_KEY, []);
+    logs.unshift({
+      source: String(source || 'runtime'),
+      message: msg.slice(0, 300),
+      time: new Date().toISOString()
+    });
+    if (logs.length > 30) logs.length = 30;
+    saveJson(ERROR_KEY, logs);
+  }
+
+  function recoverStuckButtons() {
+    const stuckIds = [
+      { id: 'btnInboundSubmit', html: '<i class="fa-solid fa-stamp"></i> บันทึกข้อมูลและประทับตรา' },
+      { id: 'btnSaveProposal', html: '<i class="fa-solid fa-stamp"></i> บันทึกและประทับตราเสนอ ผอ.' },
+      { id: 'btnSaveDirector', html: '<i class="fa-solid fa-check-double"></i> บันทึกความคิดเห็น ผอ. และมอบหมายงาน' }
+    ];
+    stuckIds.forEach(item => {
+      const btn = document.getElementById(item.id);
+      if (btn && btn.disabled) {
+        btn.disabled = false;
+        btn.innerHTML = item.html;
+      }
+    });
+  }
+
+  function validateAndHealRecords() {
+    if (!Array.isArray(AppState.records)) {
+      AppState.records = [];
+    }
+
+    const seen = new Map();
+    let healedCount = 0;
+
+    AppState.records.forEach((rec, idx) => {
+      if (!rec || typeof rec !== 'object') {
+        healedCount++;
+        return;
+      }
+
+      if (!rec.id) {
+        rec.id = 'doc_healed_' + Date.now() + '_' + idx;
+        healedCount++;
+      }
+
+      // Heal status & step consistency
+      if (rec.directorData && rec.status !== 'เสร็จสิ้น') {
+        rec.status = 'เสร็จสิ้น';
+        rec.step = 3;
+        healedCount++;
+      } else if (rec.proposalData && rec.status === 'รอเสนอ ผอ.') {
+        rec.status = 'รอ ผอ. ลงนาม';
+        rec.step = 2;
+        healedCount++;
+      }
+
+      if (!rec.status) {
+        rec.status = 'รอเสนอ ผอ.';
+        rec.step = 1;
+        healedCount++;
+      }
+
+      if (!rec.bookNo) rec.bookNo = '-';
+      if (!rec.assignee) rec.assignee = '-';
+      if (!Array.isArray(rec.files)) rec.files = [];
+
+      // Heal fileType mismatch from dataUrl or fileName
+      const sampleUrl = rec.cleanOriginalDataUrl || rec.originalDataUrl || rec.stampedDataUrl || '';
+      if (sampleUrl.startsWith('data:image/png')) rec.fileType = 'image/png';
+      else if (sampleUrl.startsWith('data:image/jpeg') || sampleUrl.startsWith('data:image/jpg')) rec.fileType = 'image/jpeg';
+      else if (sampleUrl.startsWith('data:application/pdf')) rec.fileType = 'application/pdf';
+      else if (!rec.fileType) {
+        const lowerName = String(rec.fileName || '').toLowerCase();
+        if (lowerName.endsWith('.png')) rec.fileType = 'image/png';
+        else if (lowerName.endsWith('.jpg') || lowerName.endsWith('.jpeg')) rec.fileType = 'image/jpeg';
+        else rec.fileType = 'application/pdf';
+      }
+
+      // Deduplicate by ID (keep richer record)
+      const idKey = String(rec.id);
+      if (seen.has(idKey)) {
+        const prev = seen.get(idKey);
+        seen.set(idKey, {
+          ...prev,
+          ...rec,
+          driveFileUrl: rec.driveFileUrl || prev.driveFileUrl || '',
+          cleanOriginalDataUrl: rec.cleanOriginalDataUrl || prev.cleanOriginalDataUrl || '',
+          originalDataUrl: rec.originalDataUrl || prev.originalDataUrl || '',
+          stampedDataUrl: rec.stampedDataUrl || prev.stampedDataUrl || '',
+          proposalData: rec.proposalData || prev.proposalData || null,
+          directorData: rec.directorData || prev.directorData || null
+        });
+        healedCount++;
+      } else {
+        seen.set(idKey, rec);
+      }
+    });
+
+    AppState.records = Array.from(seen.values());
+    saveRollingBackup();
+    return healedCount;
+  }
+
+  function saveRollingBackup() {
+    try {
+      const meta = (AppState.records || []).slice(0, 100).map(r => ({
+        id: r.id,
+        orderNo: r.orderNo,
+        bookNo: r.bookNo,
+        receiveDate: r.receiveDate,
+        receiveTime: r.receiveTime,
+        title: r.title,
+        assignee: r.assignee,
+        status: r.status,
+        step: r.step,
+        driveFileUrl: r.driveFileUrl,
+        proposalData: r.proposalData,
+        directorData: r.directorData,
+        updatedAt: r.updatedAt
+      }));
+      saveJson(BACKUP_KEY, { savedAt: new Date().toISOString(), records: meta });
+    } catch (_) {}
+  }
+
+  function enqueueSync(action, payload) {
+    if (!action || !payload) return;
+    const queue = loadJson(QUEUE_KEY, []);
+    const docId = payload.id ? String(payload.id) : '';
+    // Avoid duplicate queued actions for the same docId + action
+    const exists = queue.some(q => q.action === action && q.docId === docId);
+    if (!exists) {
+      queue.push({
+        action,
+        docId,
+        payloadFallback: (!docId || action === 'deleteRecord') ? payload : null,
+        queuedAt: new Date().toISOString()
+      });
+      saveJson(QUEUE_KEY, queue);
+    }
+    renderHealthPanel();
+  }
+
+  function markSynced(action, docId) {
+    if (!docId) return;
+    const queue = loadJson(QUEUE_KEY, []);
+    const filtered = queue.filter(q => !(q.action === action && q.docId === String(docId)));
+    if (filtered.length !== queue.length) {
+      saveJson(QUEUE_KEY, filtered);
+      renderHealthPanel();
+    }
+  }
+
+  function getPendingSyncDocIds() {
+    const queue = loadJson(QUEUE_KEY, []);
+    return new Set(queue.map(q => String(q.docId)).filter(Boolean));
+  }
+
+  async function flushSyncQueue() {
+    if (isFlushing || !navigator.onLine || !AppState.gasWebAppUrl) return 0;
+    const queue = loadJson(QUEUE_KEY, []);
+    if (queue.length === 0) return 0;
+
+    isFlushing = true;
+    let flushed = 0;
+    const remaining = [];
+
+    for (const item of queue) {
+      try {
+        let payload = item.payloadFallback;
+        if (!payload && item.docId) {
+          payload = (AppState.records || []).find(r => String(r.id) === String(item.docId));
+        }
+        if (!payload) continue; // Record no longer exists locally
+
+        await syncToGasIfAvailable(item.action, payload);
+        flushed++;
+      } catch (e) {
+        remaining.push(item);
+      }
+    }
+
+    saveJson(QUEUE_KEY, remaining);
+    isFlushing = false;
+    renderHealthPanel();
+    if (flushed > 0) {
+      showToast(`ซิงก์ข้อมูลค้างส่งขึ้น Google Sheet สำเร็จ ${flushed} รายการ`, 'success');
+    }
+    return flushed;
+  }
+
+  async function runSelfHeal(showFeedback = false) {
+    recoverStuckButtons();
+    const healed = validateAndHealRecords();
+    const flushed = await flushSyncQueue();
+    if (typeof syncInboundRecordsFromGas === 'function') {
+      await syncInboundRecordsFromGas(false);
+    }
+    renderAllTables();
+    updateKpiStats();
+    renderHealthPanel();
+    if (showFeedback) {
+      showToast(`ตรวจสอบและซ่อมแซมระบบเรียบร้อย (ปรับแก้ ${healed} จุด, ส่งค้าง ${flushed} รายการ)`, 'success');
+    }
+  }
+
+  function exportBackup() {
+    const payload = {
+      exportedAt: new Date().toISOString(),
+      app: 'E-Document Bansandab',
+      records: (AppState.records || []).map(r => {
+        const clone = { ...r };
+        delete clone.cleanOriginalBytes;
+        delete clone.bytes;
+        return clone;
+      }),
+      outboundRecords: AppState.outboundRecords || [],
+      orderRecords: AppState.orderRecords || []
+    };
+    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `E-Document-Backup_${new Date().toISOString().slice(0, 10)}.json`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    showToast('สำรองข้อมูลไฟล์ JSON เรียบร้อยแล้ว', 'success');
+  }
+
+  function importBackupPrompt() {
+    const input = document.createElement('input');
+    input.type = 'file';
+    input.accept = '.json,application/json';
+    input.onchange = async (e) => {
+      const file = e.target.files?.[0];
+      if (!file) return;
+      try {
+        const text = await file.text();
+        const data = JSON.parse(text);
+        if (!data || !Array.isArray(data.records)) {
+          showToast('รูปแบบไฟล์สำรองไม่ถูกต้อง', 'danger');
+          return;
+        }
+        AppState.records = data.records;
+        if (Array.isArray(data.outboundRecords)) AppState.outboundRecords = data.outboundRecords;
+        if (Array.isArray(data.orderRecords)) AppState.orderRecords = data.orderRecords;
+        validateAndHealRecords();
+        saveRecordsToStorage();
+        saveOutboundRecordsToStorage();
+        saveOrderRecordsToStorage();
+        renderAllTables();
+        renderOutboundTable();
+        renderOrderTable();
+        updateKpiStats();
+        renderHealthPanel();
+        showToast(`กู้คืนข้อมูลสำเร็จ ${AppState.records.length} รายการ`, 'success');
+      } catch (err) {
+        logError('importBackup', err);
+        showToast('ไม่สามารถอ่านไฟล์สำรองได้: ' + err.message, 'danger');
+      }
+    };
+    input.click();
+  }
+
+  function renderHealthPanel() {
+    const el = document.getElementById('systemGuardStatusBox');
+    if (!el) return;
+    const queue = loadJson(QUEUE_KEY, []);
+    const logs = loadJson(ERROR_KEY, []);
+    const onlineText = navigator.onLine
+      ? '<span style="color:#059669; font-weight:600;">ออนไลน์</span>'
+      : '<span style="color:#dc2626; font-weight:600;">ออฟไลน์</span>';
+
+    el.innerHTML = `
+      <div style="display:grid; grid-template-columns:1fr 1fr; gap:6px; font-size:12px;">
+        <div>• สถานะเครือข่าย: ${onlineText}</div>
+        <div>• เอกสารในระบบ: <strong>${(AppState.records || []).length}</strong> รายการ</div>
+        <div>• คิวรอส่งอัตโนมัติ: <strong style="color:${queue.length > 0 ? '#d97706' : '#059669'}">${queue.length}</strong> รายการ</div>
+        <div>• บันทึกข้อผิดพลาด: <strong>${logs.length}</strong> รายการ</div>
+      </div>
+    `;
+  }
+
+  function init() {
+    if (initialized) return;
+    initialized = true;
+
+    window.addEventListener('error', (ev) => {
+      logError('window.error', ev.error || ev.message);
+      recoverStuckButtons();
+    });
+
+    window.addEventListener('unhandledrejection', (ev) => {
+      logError('unhandledrejection', ev.reason);
+      recoverStuckButtons();
+    });
+
+    window.addEventListener('online', () => {
+      showToast('กลับมาออนไลน์แล้ว กำลังซิงก์ข้อมูลอัตโนมัติ...', 'info');
+      flushSyncQueue().then(() => syncInboundRecordsFromGas(false));
+    });
+
+    // Background health & auto-sync every 30s when page is visible
+    setInterval(() => {
+      if (document.visibilityState === 'visible' && navigator.onLine) {
+        flushSyncQueue();
+        if (AppState.gasWebAppUrl) {
+          syncInboundRecordsFromGas(false);
+        }
+      }
+    }, 30000);
+  }
+
+  return {
+    init,
+    logError,
+    recoverStuckButtons,
+    validateAndHealRecords,
+    enqueueSync,
+    markSynced,
+    getPendingSyncDocIds,
+    flushSyncQueue,
+    runSelfHeal,
+    exportBackup,
+    importBackupPrompt,
+    renderHealthPanel
+  };
+})();

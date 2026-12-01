@@ -1767,6 +1767,24 @@
             * นำ URL ที่ได้จากการกด <strong>Deploy (การทำให้ใช้งานได้) ➔ New deployment (รายการใหม่) ➔ Web app ➔ Anyone (ทุกคน)</strong> จากหน้า Apps Script มาวางที่นี่
           </p>
         </div>
+
+        <div style="background: #f8fafc; border: 1px solid #cbd5e1; border-radius: 8px; padding: 12px 14px; margin-top: 4px;">
+          <div style="font-size: 13px; font-weight: 600; color: #1e3a5f; margin-bottom: 8px; display: flex; align-items: center; gap: 6px;">
+            <i class="fa-solid fa-shield-heart text-success"></i> ระบบป้องกันและซ่อมแซมตัวเองอัตโนมัติ (System Guard)
+          </div>
+          <div id="systemGuardStatusBox" style="margin-bottom: 10px; color: #334155;"></div>
+          <div style="display: flex; flex-wrap: wrap; gap: 6px;">
+            <button type="button" class="btn btn-sm btn-primary" onclick="SystemGuard.runSelfHeal(true)">
+              <i class="fa-solid fa-wand-magic-sparkles"></i> ซ่อมแซมและซิงก์อัตโนมัติ
+            </button>
+            <button type="button" class="btn btn-sm btn-outline" onclick="SystemGuard.exportBackup()">
+              <i class="fa-solid fa-download"></i> สำรองข้อมูล (JSON)
+            </button>
+            <button type="button" class="btn btn-sm btn-outline" onclick="SystemGuard.importBackupPrompt()">
+              <i class="fa-solid fa-upload"></i> กู้คืนข้อมูล
+            </button>
+          </div>
+        </div>
       </div>
 
       <div class="modal-footer">
@@ -1788,9 +1806,9 @@
   </footer>
 
   <!-- Scripts in dependency order -->
-  <script src="stampAssets.js?v=25691109_2"></script>
-  <script src="stampEngine.js?v=25691109_2"></script>
-  <script src="app.js?v=25691109_2"></script>
+  <script src="stampAssets.js?v=25691201_1"></script>
+  <script src="stampEngine.js?v=25691201_1"></script>
+  <script src="app.js?v=25691201_1"></script>
 </body>
 
 </html>
