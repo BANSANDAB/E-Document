@@ -1334,7 +1334,10 @@ async function saveInboundDocument(e) {
     reindexRecords();
     saveRecordsToStorage();
 
-    // Sync to GAS if URL is present
+    // Sync to GAS if URL is present (and protect write until confirmed in Google Sheet)
+    if (typeof SystemGuard !== 'undefined') {
+      SystemGuard.trackWrite('saveRecord', newRecord);
+    }
     syncToGasIfAvailable('saveRecord', newRecord);
     if (!AppState.gasWebAppUrl) {
       showToast('บันทึกในเครื่องแล้ว (หากต้องการบันทึกลง Google Sheet คลิก "เชื่อมต่อ Google Sheet" ที่แถบด้านบน)', 'warning');
@@ -2111,6 +2114,9 @@ async function handleSaveProposal() {
     doc.updatedAt = new Date().toISOString();
 
     saveRecordsToStorage();
+    if (typeof SystemGuard !== 'undefined') {
+      SystemGuard.trackWrite('updateProposal', doc);
+    }
     syncToGasIfAvailable('updateProposal', doc);
 
     closeModal('proposalModal');
@@ -2558,6 +2564,9 @@ async function handleSaveDirectorComment() {
     doc.updatedAt = new Date().toISOString();
 
     saveRecordsToStorage();
+    if (typeof SystemGuard !== 'undefined') {
+      SystemGuard.trackWrite('completeDirector', doc);
+    }
     syncToGasIfAvailable('completeDirector', doc);
 
     closeModal('directorModal');
@@ -4357,6 +4366,9 @@ async function handleSaveEdit() {
   doc.updatedAt = new Date().toISOString();
 
   saveRecordsToStorage();
+  if (typeof SystemGuard !== 'undefined') {
+    SystemGuard.trackWrite('editRecord', doc);
+  }
   syncToGasIfAvailable('editRecord', doc);
 
   closeModal('editModal');
@@ -4370,6 +4382,9 @@ function deleteRecord(docId) {
   if (!doc) return;
 
   if (confirm(`คุณต้องการลบหนังสือรับเลขที่ "${doc.bookNo}" ใช่หรือไม่?`)) {
+    if (typeof SystemGuard !== 'undefined') {
+      SystemGuard.untrackWrite(docId);
+    }
     AppState.records = AppState.records.filter(r => r.id !== docId);
     reindexRecords();
     saveRecordsToStorage();
@@ -4616,8 +4631,15 @@ async function syncInboundRecordsFromGas(isManual = false) {
 
   // ปรับปรุงข้อมูลตามฐานข้อมูลจริงเป็นหลักสูงสุด (Single Source of Truth)
   if (Array.isArray(fetchedData)) {
-    // Fast-path: if background sync and server data hasn't changed, skip expensive rebuild & re-render
-    if (!isManual && Array.isArray(AppState.records) && AppState.records.length === fetchedData.length && fetchedData.length > 0) {
+    // AI Data-Loss Guard: If background sync gets 0 rows while local has records, do not wipe local data
+    if (!isManual && fetchedData.length === 0 && Array.isArray(AppState.records) && AppState.records.length > 0) {
+      console.warn('SystemGuard: Ignored empty background sync response to prevent accidental data loss.');
+      return;
+    }
+
+    // Fast-path: if background sync and server data hasn't changed AND no unconfirmed writes, skip rebuild
+    const hasUnconfirmed = (typeof SystemGuard !== 'undefined') && SystemGuard.getUnconfirmedWriteCount() > 0;
+    if (!isManual && !hasUnconfirmed && Array.isArray(AppState.records) && AppState.records.length === fetchedData.length && fetchedData.length > 0) {
       const fp = (arr) => arr.map(x => `${x.id}|${x.bookNo}|${x.status}|${x.assignee}|${x.updatedAt}|${x.driveFileUrl}`).sort().join(';;');
       if (fp(AppState.records) === fp(fetchedData)) {
         return;
@@ -4665,8 +4687,9 @@ async function syncInboundRecordsFromGas(isManual = false) {
       };
     });
 
-    // Self-Healing: Keep any local record that is still pending offline sync so it is never lost
+    // Self-Healing: Keep any local record that is pending sync OR not yet confirmed in Google Sheet
     if (typeof SystemGuard !== 'undefined') {
+      SystemGuard.reconcileWithSheet(fetchedData, localFileCache);
       const pendingIds = SystemGuard.getPendingSyncDocIds();
       localFileCache.forEach((cachedRec, key) => {
         if (!key.startsWith('no_') && cachedRec && cachedRec.id && pendingIds.has(String(cachedRec.id)) && !syncedIds.has(String(cachedRec.id))) {
@@ -5848,6 +5871,7 @@ function saveOrderRecordsToStorage() {
    ========================================================================== */
 const SystemGuard = (() => {
   const QUEUE_KEY = 'edoc_pending_sync_queue';
+  const UNCONFIRMED_KEY = 'edoc_unconfirmed_writes';
   const ERROR_KEY = 'edoc_error_log';
   const BACKUP_KEY = 'edoc_auto_backup';
   let initialized = false;
@@ -5868,12 +5892,22 @@ const SystemGuard = (() => {
     } catch (_) {}
   }
 
+  function diagnoseErrorThai(msg) {
+    const m = String(msg || '').toLowerCase();
+    if (m.includes('invalid pdf') || m.includes('pdf')) return 'ตรวจพบไฟล์ PDF ผิดรูปแบบ -> สลับใช้โหมดสำรองหรือรูปภาพอัตโนมัติ';
+    if (m.includes('atob') || m.includes('base64')) return 'ตรวจพบการถอดรหัสไฟล์ -> ใช้ตัวถอดรหัสสำรองอัตโนมัติ';
+    if (m.includes('network') || m.includes('fetch') || m.includes('failed to fetch')) return 'เครือข่ายขัดข้อง -> เก็บรายการลงคิวซิงก์อัตโนมัติ';
+    if (m.includes('quota')) return 'พื้นที่แคชเต็ม -> บีบอัดข้อมูลชั่วคราวโดยคงไฟล์หลักใน IndexedDB';
+    return 'ปลดล็อกปุ่มค้างและรักษาสถานะข้อมูลในเครื่องอัตโนมัติ';
+  }
+
   function logError(source, err) {
     const msg = (err && err.message) ? err.message : String(err || 'Unknown error');
     const logs = loadJson(ERROR_KEY, []);
     logs.unshift({
       source: String(source || 'runtime'),
       message: msg.slice(0, 300),
+      autoAction: diagnoseErrorThai(msg),
       time: new Date().toISOString()
     });
     if (logs.length > 30) logs.length = 30;
@@ -6021,9 +6055,100 @@ const SystemGuard = (() => {
     }
   }
 
+  function trackWrite(action, doc) {
+    if (!doc || !doc.id) return;
+    const list = loadJson(UNCONFIRMED_KEY, []);
+    const docId = String(doc.id);
+    const entry = {
+      id: docId,
+      bookNo: doc.bookNo || '-',
+      action,
+      expectedStep: doc.step || 1,
+      trackedAt: Date.now()
+    };
+    const idx = list.findIndex(x => x.id === docId);
+    if (idx >= 0) list[idx] = entry;
+    else list.push(entry);
+    saveJson(UNCONFIRMED_KEY, list);
+    renderHealthPanel();
+  }
+
+  function untrackWrite(docId) {
+    if (!docId) return;
+    const idStr = String(docId);
+    const list = loadJson(UNCONFIRMED_KEY, []).filter(x => x.id !== idStr);
+    saveJson(UNCONFIRMED_KEY, list);
+    const queue = loadJson(QUEUE_KEY, []).filter(q => String(q.docId) !== idStr);
+    saveJson(QUEUE_KEY, queue);
+    renderHealthPanel();
+  }
+
+  function getUnconfirmedWriteCount() {
+    return loadJson(UNCONFIRMED_KEY, []).length;
+  }
+
+  function reconcileWithSheet(fetchedData, localFileCache) {
+    const tracked = loadJson(UNCONFIRMED_KEY, []);
+    if (tracked.length === 0) return;
+
+    const sheetMap = new Map();
+    (fetchedData || []).forEach(r => {
+      if (r && r.id) sheetMap.set(String(r.id), r);
+    });
+
+    const now = Date.now();
+    const stillUnconfirmed = [];
+
+    tracked.forEach(item => {
+      const sheetRec = sheetMap.get(item.id);
+      const sheetStep = sheetRec
+        ? (sheetRec.status === 'เสร็จสิ้น' ? 3 : (sheetRec.proposalData ? 2 : 1))
+        : 0;
+
+      // Confirmed in Sheet if present and step >= expectedStep
+      if (sheetRec && sheetStep >= (item.expectedStep || 1)) {
+        return; // Confirmed! Remove from unconfirmed list
+      }
+
+      // Expire protection after 24 hours
+      if (now - (item.trackedAt || 0) > 24 * 60 * 60 * 1000) {
+        return;
+      }
+
+      stillUnconfirmed.push(item);
+
+      // Preserve local record so it NEVER disappears from UI
+      const cachedRec = localFileCache.get(item.id);
+      if (cachedRec) {
+        const existingIdx = AppState.records.findIndex(r => String(r.id) === item.id);
+        if (existingIdx >= 0) {
+          AppState.records[existingIdx] = { ...AppState.records[existingIdx], ...cachedRec };
+        } else {
+          AppState.records.unshift(cachedRec);
+        }
+
+        // If > 12 seconds passed and still not confirmed in Google Sheet, auto re-push!
+        if (now - (item.trackedAt || 0) > 12000 && navigator.onLine && AppState.gasWebAppUrl) {
+          item.trackedAt = now; // throttle re-push
+          setTimeout(() => {
+            if (typeof syncToGasIfAvailable === 'function') {
+              syncToGasIfAvailable(item.action || 'saveRecord', cachedRec);
+            }
+          }, 200);
+        }
+      }
+    });
+
+    saveJson(UNCONFIRMED_KEY, stillUnconfirmed);
+  }
+
   function getPendingSyncDocIds() {
     const queue = loadJson(QUEUE_KEY, []);
-    return new Set(queue.map(q => String(q.docId)).filter(Boolean));
+    const unconfirmed = loadJson(UNCONFIRMED_KEY, []);
+    return new Set([
+      ...queue.map(q => String(q.docId)).filter(Boolean),
+      ...unconfirmed.map(u => String(u.id)).filter(Boolean)
+    ]);
   }
 
   async function flushSyncQueue() {
@@ -6138,18 +6263,24 @@ const SystemGuard = (() => {
     const el = document.getElementById('systemGuardStatusBox');
     if (!el) return;
     const queue = loadJson(QUEUE_KEY, []);
+    const unconfirmed = loadJson(UNCONFIRMED_KEY, []);
     const logs = loadJson(ERROR_KEY, []);
     const onlineText = navigator.onLine
-      ? '<span style="color:#059669; font-weight:600;">ออนไลน์</span>'
-      : '<span style="color:#dc2626; font-weight:600;">ออฟไลน์</span>';
+      ? '<span style="color:#059669; font-weight:600;">ออนไลน์ (AI Watchdog ทำงานอยู่)</span>'
+      : '<span style="color:#dc2626; font-weight:600;">ออฟไลน์ (กำลังปกป้องข้อมูลในเครื่อง)</span>';
+
+    const lastAuto = logs[0] && logs[0].autoAction
+      ? `<div style="margin-top:6px; padding:6px 8px; background:#fff; border:1px solid #e2e8f0; border-radius:6px; font-size:11.5px; color:#475569;"><strong>AI ล่าสุด:</strong> ${escapeHtml(logs[0].autoAction)}</div>`
+      : '';
 
     el.innerHTML = `
       <div style="display:grid; grid-template-columns:1fr 1fr; gap:6px; font-size:12px;">
-        <div>• สถานะเครือข่าย: ${onlineText}</div>
+        <div>• สถานะระบบ: ${onlineText}</div>
         <div>• เอกสารในระบบ: <strong>${(AppState.records || []).length}</strong> รายการ</div>
-        <div>• คิวรอส่งอัตโนมัติ: <strong style="color:${queue.length > 0 ? '#d97706' : '#059669'}">${queue.length}</strong> รายการ</div>
-        <div>• บันทึกข้อผิดพลาด: <strong>${logs.length}</strong> รายการ</div>
+        <div>• ปกป้องรอยืนยัน Sheet: <strong style="color:${unconfirmed.length > 0 ? '#d97706' : '#059669'}">${unconfirmed.length}</strong> รายการ</div>
+        <div>• คิวรอส่ง / ข้อผิดพลาด: <strong>${queue.length}</strong> / <strong>${logs.length}</strong></div>
       </div>
+      ${lastAuto}
     `;
   }
 
@@ -6189,6 +6320,10 @@ const SystemGuard = (() => {
     logError,
     recoverStuckButtons,
     validateAndHealRecords,
+    trackWrite,
+    untrackWrite,
+    getUnconfirmedWriteCount,
+    reconcileWithSheet,
     enqueueSync,
     markSynced,
     getPendingSyncDocIds,
