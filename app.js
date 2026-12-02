@@ -3156,29 +3156,49 @@ async function openDocumentPositionSelector(type = 'inbound') {
     const availableW = viewportContainer ? (viewportContainer.clientWidth - 48) : 650;
     const targetWidth = Math.max(380, Math.min(650, availableW));
 
+    let resolvedPdfSource = null;
     if (targetFile.type === 'application/pdf') {
-      let pdfSource = targetFile.bytes;
-      if (!pdfSource && targetFile.dataUrl) {
-        pdfSource = await dataUrlToBytes(targetFile.dataUrl);
+      resolvedPdfSource = targetFile.bytes || null;
+      if (!resolvedPdfSource && targetFile.dataUrl) {
+        resolvedPdfSource = await dataUrlToBytes(targetFile.dataUrl);
       }
-      if (!pdfSource && targetDoc) {
-        pdfSource = await ensureDocumentBytes(targetDoc);
+      if (!resolvedPdfSource && targetDoc) {
+        const docInfo = await ensureDocumentBytes(targetDoc);
+        resolvedPdfSource = docInfo ? docInfo.bytes : null;
       }
-      if (!pdfSource && targetFile.driveFileUrl) {
+      if (!resolvedPdfSource && targetFile.driveFileUrl) {
         const loaded = await fetchFileFromDriveViaGas(targetFile.driveFileUrl);
-        if (loaded && loaded.bytes) pdfSource = loaded.bytes;
-        else if (loaded && loaded.dataUrl) pdfSource = await dataUrlToBytes(loaded.dataUrl);
+        if (loaded && loaded.bytes) resolvedPdfSource = loaded.bytes;
+        else if (loaded && loaded.dataUrl) {
+          resolvedPdfSource = await dataUrlToBytes(loaded.dataUrl);
+          if (loaded.mimeType && targetDoc) targetDoc.fileType = loaded.mimeType;
+        }
       }
-      if (!pdfSource) throw new Error('ไม่พบข้อมูลไฟล์ PDF กรุณาตรวจสอบว่ามีไฟล์แนบหรือเชื่อมต่อ Google Drive ถูกต้อง');
+
+      // If Drive file turned out to be an image (not %PDF), switch cleanly to image branch
+      if (resolvedPdfSource && !isPdfBytes(resolvedPdfSource) && targetDoc && String(targetDoc.fileType || '').startsWith('image/')) {
+        targetFile.type = targetDoc.fileType;
+        targetFile.dataUrl = targetDoc.cleanOriginalDataUrl || targetDoc.stampedDataUrl || targetDoc.originalDataUrl || '';
+        resolvedPdfSource = null;
+      }
+    }
+
+    if (targetFile.type === 'application/pdf') {
+      const pdfSource = resolvedPdfSource;
+      if (!pdfSource || !(pdfSource instanceof Uint8Array) || pdfSource.length === 0) {
+        throw new Error('ไม่พบข้อมูลไฟล์ PDF กรุณาตรวจสอบว่ามีไฟล์แนบหรือเชื่อมต่อ Google Drive ถูกต้อง');
+      }
 
       if (!window.pdfjsLib) {
         throw new Error('ระบบกำลังโหลดตัวแปลงเอกสาร PDF กรุณาลองใหม่อีกครั้ง');
       }
 
+      // Pass a copy (.slice()) so PDF.js worker transfer never detaches our cached Uint8Array
+      const pdfDataCopy = pdfSource.slice();
       let pdf;
       try {
         const loadingTask = window.pdfjsLib.getDocument({
-          data: pdfSource,
+          data: pdfDataCopy,
           cMapUrl: 'https://cdn.jsdelivr.net/npm/pdfjs-dist@2.16.105/cmaps/',
           cMapPacked: true
         });
@@ -3186,7 +3206,7 @@ async function openDocumentPositionSelector(type = 'inbound') {
       } catch (workerErr) {
         console.warn('Standard PDF.js worker load failed, trying disableWorker fallback:', workerErr);
         const fallbackTask = window.pdfjsLib.getDocument({
-          data: pdfSource,
+          data: pdfSource.slice(),
           cMapUrl: 'https://cdn.jsdelivr.net/npm/pdfjs-dist@2.16.105/cmaps/',
           cMapPacked: true,
           disableWorker: true
@@ -4458,45 +4478,40 @@ async function loadStoredRecords() {
 }
 
 function saveRecordsToStorage() {
-  // 1. Save full data with all PDFs, canvas stamps, and signatures into IndexedDB (virtually unlimited quota)
+  // 1. Save full data with all PDFs, canvas stamps, and signatures into IndexedDB (asynchronous, non-blocking)
   StorageDB.set('inbound_book_records', AppState.records);
 
-  // 2. Save to localStorage as secondary backup
+  // 2. Save lightweight metadata backup to localStorage (never stringify huge base64/Uint8Array on main thread)
   try {
-    localStorage.setItem('inbound_book_records', JSON.stringify(AppState.records));
-  } catch (e) {
-    // If 5MB quota exceeded, save metadata version into localStorage so status and signatures data are NEVER lost
-    try {
-      const safeRecords = AppState.records.map(r => {
-        const clone = { ...r };
-        delete clone.cleanOriginalBytes;
-        delete clone.bytes;
-        if (clone.cleanOriginalDataUrl && clone.cleanOriginalDataUrl.length > 50000) {
-          clone.cleanOriginalDataUrl = '';
-        }
-        if (clone.originalDataUrl && clone.originalDataUrl.length > 50000) {
-          clone.originalDataUrl = '';
-        }
-        if (clone.stampedDataUrl && clone.stampedDataUrl.length > 50000) {
-          clone.stampedDataUrl = '';
-        }
-        if (Array.isArray(clone.files)) {
-          clone.files = clone.files.map(f => {
-            const fClone = { ...f };
-            delete fClone.cleanOriginalBytes;
-            delete fClone.bytes;
-            if (fClone.cleanOriginalDataUrl && fClone.cleanOriginalDataUrl.length > 50000) fClone.cleanOriginalDataUrl = '';
-            if (fClone.originalDataUrl && fClone.originalDataUrl.length > 50000) fClone.originalDataUrl = '';
-            if (fClone.stampedDataUrl && fClone.stampedDataUrl.length > 50000) fClone.stampedDataUrl = '';
-            return fClone;
-          });
-        }
-        return clone;
-      });
-      localStorage.setItem('inbound_book_records', JSON.stringify(safeRecords));
-    } catch (err2) {
-      console.warn('LocalStorage save failed even for trimmed records:', err2);
-    }
+    const safeRecords = AppState.records.map(r => {
+      const clone = { ...r };
+      delete clone.cleanOriginalBytes;
+      delete clone.bytes;
+      if (clone.cleanOriginalDataUrl && clone.cleanOriginalDataUrl.length > 50000) {
+        clone.cleanOriginalDataUrl = '';
+      }
+      if (clone.originalDataUrl && clone.originalDataUrl.length > 50000) {
+        clone.originalDataUrl = '';
+      }
+      if (clone.stampedDataUrl && clone.stampedDataUrl.length > 50000) {
+        clone.stampedDataUrl = '';
+      }
+      if (Array.isArray(clone.files)) {
+        clone.files = clone.files.map(f => {
+          const fClone = { ...f };
+          delete fClone.cleanOriginalBytes;
+          delete fClone.bytes;
+          if (fClone.cleanOriginalDataUrl && fClone.cleanOriginalDataUrl.length > 50000) fClone.cleanOriginalDataUrl = '';
+          if (fClone.originalDataUrl && fClone.originalDataUrl.length > 50000) fClone.originalDataUrl = '';
+          if (fClone.stampedDataUrl && fClone.stampedDataUrl.length > 50000) fClone.stampedDataUrl = '';
+          return fClone;
+        });
+      }
+      return clone;
+    });
+    localStorage.setItem('inbound_book_records', JSON.stringify(safeRecords));
+  } catch (err2) {
+    console.warn('LocalStorage save failed for trimmed records:', err2);
   }
 }
 
@@ -4601,6 +4616,14 @@ async function syncInboundRecordsFromGas(isManual = false) {
 
   // ปรับปรุงข้อมูลตามฐานข้อมูลจริงเป็นหลักสูงสุด (Single Source of Truth)
   if (Array.isArray(fetchedData)) {
+    // Fast-path: if background sync and server data hasn't changed, skip expensive rebuild & re-render
+    if (!isManual && Array.isArray(AppState.records) && AppState.records.length === fetchedData.length && fetchedData.length > 0) {
+      const fp = (arr) => arr.map(x => `${x.id}|${x.bookNo}|${x.status}|${x.assignee}|${x.updatedAt}|${x.driveFileUrl}`).sort().join(';;');
+      if (fp(AppState.records) === fp(fetchedData)) {
+        return;
+      }
+    }
+
     // เก็บแคชไฟล์แนบหรือตราประทับในเครื่องไว้เฉพาะรายการที่ยังมีอยู่ในฐานข้อมูล
     const localFileCache = new Map();
     (AppState.records || []).forEach(r => {
@@ -6149,15 +6172,16 @@ const SystemGuard = (() => {
       flushSyncQueue().then(() => syncInboundRecordsFromGas(false));
     });
 
-    // Background health & auto-sync every 30s when page is visible
+    // Background health & auto-sync every 60s when page is visible and no modal is open
     setInterval(() => {
       if (document.visibilityState === 'visible' && navigator.onLine) {
         flushSyncQueue();
-        if (AppState.gasWebAppUrl) {
+        const hasActiveModal = Boolean(document.querySelector('.modal-overlay.active'));
+        if (AppState.gasWebAppUrl && !hasActiveModal) {
           syncInboundRecordsFromGas(false);
         }
       }
-    }, 30000);
+    }, 60000);
   }
 
   return {
